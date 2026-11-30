@@ -4,5 +4,3 @@ __pycache__/
 *.pt
 .ipynb_checkpoints/
 .DS_Store
-*.pdf
-PyTorch Interview Prep.md
