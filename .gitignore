@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+*.pt
+.ipynb_checkpoints/
+.DS_Store
+*.pdf
+PyTorch Interview Prep.md
