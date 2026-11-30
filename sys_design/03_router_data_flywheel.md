@@ -1,14 +1,8 @@
 # System design 3: the router's data pipeline and retraining loop
 
-> **Prompt:** "Turn fleet data into training signal for the router: per-request
-> outcomes from production, benchmark rollouts and override feedback. Categorize
-> failures (infra vs task) so poisoned labels never reach the policy. Then run the
-> online loop: drift monitoring and retraining."
+> **Prompt:** "Turn fleet data into training signal for the router: per-request outcomes from production, benchmark rollouts and override feedback. Categorize failures (infra vs task) so poisoned labels never reach the policy. Then run the online loop: drift monitoring and retraining."
 
-The interviewer wants to see that you can work with millions of messy request records
-in SQL (ClickHouse), define labels carefully, handle selection bias, and close the
-loop from production back to a better model. Speed-aware labels and cache economics
-should come up naturally.
+The interviewer wants to see that you can work with millions of messy request records in SQL (ClickHouse), define labels carefully, handle selection bias, and close the loop from production back to a better model. Speed-aware labels and cache economics should come up naturally.
 
 ---
 
@@ -29,46 +23,32 @@ should come up naturally.
 
 ## 1. Clarifying questions (with assumptions)
 
-1. **What decision does the data feed?** *The router's per-model success, length and
-   speed predictions, at session start, at new user turns and on escalation (doc 1).*
-2. **Volumes?** *Assume ~100-300M requests/day, ~1-3M agent sessions/day, rows of
-   ~1-2 KB of metadata each (prompt text stored separately, if at all).*
-3. **Which outcome signals exist?** *Benchmark grades, test results reported by the
-   harness, edits accepted, session continuation, retries, manual model switches after
-   Auto, explicit thumbs where available.*
-4. **How quickly must new data reach the model?** *Daily features and labels are fine
-   for training; drift dashboards hourly; live serving stats in seconds (platform).*
-5. **Privacy?** *Customer prompts may only be used from opted-in orgs, with retention
-   limits; BYOK traffic may be metadata-only.*
-6. **Who owns the logging?** *Platform engineers own the proxy and event stream; I
-   define which fields and labels must be recorded.*
+1. **What decision does the data feed?** *The router's per-model success, length and speed predictions, at session start, at new user turns and on escalation (doc 1).*
+2. **Volumes?** *Assume ~100-300M requests/day, ~1-3M agent sessions/day, rows of ~1-2 KB of metadata each (prompt text stored separately, if at all).*
+3. **Which outcome signals exist?** *Benchmark grades, test results reported by the harness, edits accepted, session continuation, retries, manual model switches after Auto, explicit thumbs where available.*
+4. **How quickly must new data reach the model?** *Daily features and labels are fine for training; drift dashboards hourly; live serving stats in seconds (platform).*
+5. **Privacy?** *Customer prompts may only be used from opted-in orgs, with retention limits; BYOK traffic may be metadata-only.*
+6. **Who owns the logging?** *Platform engineers own the proxy and event stream; I define which fields and labels must be recorded.*
 
 ---
 
 ## 2. Requirements
 
 **Functional**
-- Join request records, session outcomes, override events and benchmark rollouts into
-  training datasets keyed by `(task or request, model, label)`.
-- Classify every failure as infra, harness, task, user or unknown, and keep infra
-  failures out of quality labels.
+- Join request records, session outcomes, override events and benchmark rollouts into training datasets keyed by `(task or request, model, label)`.
+- Classify every failure as infra, harness, task, user or unknown, and keep infra failures out of quality labels.
 - Produce versioned, reproducible datasets and an evaluation-ready production sample.
 - Monitor drift in inputs, decisions and outcomes; trigger recalibration or retraining.
 
 **Non-functional**
 - Reproducibility: any training run can be rebuilt from a dataset version hash.
 - Freshness: training data at most 24 h old; labels with delays are handled explicitly.
-- Cost: ClickHouse queries on hundreds of millions of rows must run in seconds to
-  minutes (partitioning by day, ordering keys on org/session/time, materialized views).
-- Privacy: prompt text is separated from metadata, access-controlled, and deleted on
-  schedule.
+- Cost: ClickHouse queries on hundreds of millions of rows must run in seconds to minutes (partitioning by day, ordering keys on org/session/time, materialized views).
+- Privacy: prompt text is separated from metadata, access-controlled, and deleted on schedule.
 
 **Back-of-envelope**
-- 200M requests/day x 1.5 KB = ~300 GB/day raw metadata; ClickHouse compresses
-  columnar data roughly 5-10x, so ~30-60 GB/day on disk. A year of metadata is in the
-  tens of TB, which is fine.
-- Training sets are much smaller: decisions happen per session and per user turn, so
-  ~5-10M decision points per day, and we sample from those.
+- 200M requests/day x 1.5 KB = ~300 GB/day raw metadata; ClickHouse compresses columnar data roughly 5-10x, so ~30-60 GB/day on disk. A year of metadata is in the tens of TB, which is fine.
+- Training sets are much smaller: decisions happen per session and per user turn, so ~5-10M decision points per day, and we sample from those.
 
 ---
 
@@ -180,8 +160,7 @@ ORDER BY (session_id, turn_index);
 Design notes to mention:
 - `ORDER BY (org_id, session_id, ts)` makes per-session reconstruction cheap.
 - `LowCardinality` for model names and enums saves space and speeds up group-bys.
-- `router_version`, `config_version`, `propensity` and `pred_success` on every row
-  make offline replay and counterfactual evaluation possible.
+- `router_version`, `config_version`, `propensity` and `pred_success` on every row make offline replay and counterfactual evaluation possible.
 - `concurrency_at_start` is the field that makes speed labels honest.
 
 ### 4.2 Example queries
@@ -246,8 +225,7 @@ ORDER BY hour, served_model;
 ## 5. Labels
 
 ### 5.1 Label hierarchy
-Not all signals are equally trustworthy. Use the strongest available one, and weight
-by trust:
+Not all signals are equally trustworthy. Use the strongest available one, and weight by trust:
 
 | Tier | Signal | Typical weight | Notes |
 | --- | --- | --- | --- |
@@ -257,9 +235,7 @@ by trust:
 | 4. Weak proxy | Abandonment, very long loops, repeated tool errors | 0.2-0.3 | Noisy; use mostly for monitoring |
 | 5. Model-judged | LLM judge on trace samples | 0.3-0.5 | Audit a sample by humans; watch for judge bias toward its own family |
 
-Check every proxy against verified outcomes on the overlap: "when edits are accepted,
-how often do tests pass?" A proxy that does not predict verified success is not used
-for training.
+Check every proxy against verified outcomes on the overlap: "when edits are accepted, how often do tests pass?" A proxy that does not predict verified success is not used for training.
 
 ### 5.2 Credit assignment for agent sessions
 A single request inside a 300-call trajectory has no success label of its own.
@@ -274,10 +250,8 @@ flowchart TB
     R2 --> L2["Turn label:<br/>override at step 80"]
 ```
 
-- Label at the **turn** level (between user messages), which is also where the router
-  decides. Session-level labels are for evaluation.
-- If an escalation happened mid-turn, split the turn into segments and label the
-  pre-escalation segment as a failure for the first model.
+- Label at the **turn** level (between user messages), which is also where the router decides. Session-level labels are for evaluation.
+- If an escalation happened mid-turn, split the turn into segments and label the pre-escalation segment as a failure for the first model.
 - Cost and time labels are sums over the turn's steps, including failed attempts.
 
 ### 5.3 Infra vs task failure classification
@@ -295,47 +269,30 @@ flowchart TB
     Q4 -->|"no"| UN["UNKNOWN<br/>quarantine, sample for review"]
 ```
 
-- **Rules first** (error codes, finish reasons), then a **classifier** trained on a
-  hand-labeled sample of traces for the ambiguous cases, with an LLM judge as a
-  helper. Humans audit a weekly sample.
-- **Deadline failures** (ran out of wall-clock time) are task failures *for that model
-  under that load*. Keep `concurrency_at_start` so the model learns that the same model
-  fails more under heavy load, instead of learning that it is just bad.
-- **Overloaded-model trap:** if a model's replicas were saturated for an hour, its
-  timeouts would look like quality failures. The INFRA branch removes those, and the
-  infra rate dashboard flags the window.
+- **Rules first** (error codes, finish reasons), then a **classifier** trained on a hand-labeled sample of traces for the ambiguous cases, with an LLM judge as a helper. Humans audit a weekly sample.
+- **Deadline failures** (ran out of wall-clock time) are task failures *for that model under that load*. Keep `concurrency_at_start` so the model learns that the same model fails more under heavy load, instead of learning that it is just bad.
+- **Overloaded-model trap:** if a model's replicas were saturated for an hour, its timeouts would look like quality failures. The INFRA branch removes those, and the infra rate dashboard flags the window.
 
 ### 5.4 Speed and cost labels
-- **Decode speed** is not a property of the model alone: it depends on batch size,
-  concurrency, context length and GPU type. Store all of them, fit
-  `tps = f(model, concurrency, context, gpu)`, and use it both as a live feature and to
-  compute counterfactual time for models that were not chosen.
-- **Cost labels** use the real fresh/cached/output split from billing. For
-  counterfactual cost of another model, recompute with that model's prices and the
-  cache state it would have had (usually cold on a switch).
+- **Decode speed** is not a property of the model alone: it depends on batch size, concurrency, context length and GPU type. Store all of them, fit `tps = f(model, concurrency, context, gpu)`, and use it both as a live feature and to compute counterfactual time for models that were not chosen.
+- **Cost labels** use the real fresh/cached/output split from billing. For counterfactual cost of another model, recompute with that model's prices and the cache state it would have had (usually cold on a switch).
 
 ---
 
 ## 6. Bias and data quality
 
 ### 6.1 Selection bias
-The router chose which model served each request, so production data over-represents
-the models it already liked, on the requests it thought they were good at.
+The router chose which model served each request, so production data over-represents the models it already liked, on the requests it thought they were good at.
 - **Exploration** (1-2% of sessions, safe candidates only) with logged propensities.
 - **Inverse propensity weighting** (clipped) when training on production outcomes.
 - **Benchmark matrix** as an unbiased anchor: every model on every task.
 
 ### 6.2 Override bias
-Overrides come mostly from power users with strong model preferences. Normalize per
-user (a user who always switches to Opus says little about a specific decision), and
-weight overrides that happen right after a visible failure higher than overrides at
-session start.
+Overrides come mostly from power users with strong model preferences. Normalize per user (a user who always switches to Opus says little about a specific decision), and weight overrides that happen right after a visible failure higher than overrides at session start.
 
 ### 6.3 Leakage
-- No feature may use information from after the decision point (outcome, output
-  length, later turns).
-- Split train/validation/test **by time**, and hold out whole orgs or repos, so the
-  model cannot memorize a customer's repo.
+- No feature may use information from after the decision point (outcome, output length, later turns).
+- Split train/validation/test **by time**, and hold out whole orgs or repos, so the model cannot memorize a customer's repo.
 - Remove near-duplicate tasks between router training data and the evaluation sets.
 
 ### 6.4 Data validation checks (run before every dataset build)
@@ -370,17 +327,10 @@ flowchart LR
     G -->|"fail"| AN["Analyze, iterate"]
 ```
 
-- **Dataset versioning:** every dataset is identified by the hash of its source
-  query, time window, label rules version and failure-classifier version. Training
-  runs record the dataset hash, code commit and config.
-- **Cadence:** recalibration daily or on drift (cheap, low risk); full retraining
-  weekly or on triggers; the release cadence follows the eval gate.
-- **Delayed labels:** some outcomes (tests passed, session continued) arrive hours
-  later. Build datasets with a label delay window (for example 24-48 h) and never train
-  on decision points whose labels are not final yet.
-- **Warm start:** fine-tune from the last production model rather than retraining from
-  scratch, and compare against a from-scratch run each quarter to catch accumulated
-  drift.
+- **Dataset versioning:** every dataset is identified by the hash of its source query, time window, label rules version and failure-classifier version. Training runs record the dataset hash, code commit and config.
+- **Cadence:** recalibration daily or on drift (cheap, low risk); full retraining weekly or on triggers; the release cadence follows the eval gate.
+- **Delayed labels:** some outcomes (tests passed, session continued) arrive hours later. Build datasets with a label delay window (for example 24-48 h) and never train on decision points whose labels are not final yet.
+- **Warm start:** fine-tune from the last production model rather than retraining from scratch, and compare against a from-scratch run each quarter to catch accumulated drift.
 
 ---
 
@@ -397,63 +347,41 @@ flowchart LR
 | Catalog | Price changes, new or deprecated models, provider version changes | Any change -> re-solve policy, consider re-eval |
 
 When drift fires, decide which kind it is:
-- **Price or catalog change:** re-solve the decision policy (config change); retrain
-  only if a new model was added.
+- **Price or catalog change:** re-solve the decision policy (config change); retrain only if a new model was added.
 - **Serving change:** update the speed model; quality model unaffected.
-- **Input drift:** check calibration on fresh labels; recalibrate, and retrain if
-  ranking quality also dropped.
-- **Outcome drift without input drift:** suspect a provider model update or a harness
-  change; check infra and harness failure rates first.
+- **Input drift:** check calibration on fresh labels; recalibrate, and retrain if ranking quality also dropped.
+- **Outcome drift without input drift:** suspect a provider model update or a harness change; check infra and harness failure rates first.
 
 ---
 
 ## 9. Instrumentation asks for platform engineers
 
 The per-request record should include, as first-class fields:
-1. `decode_tps`, `ttft_ms`, `queue_ms`, and **concurrency at request start** on the
-   serving replica.
+1. `decode_tps`, `ttft_ms`, `queue_ms`, and **concurrency at request start** on the serving replica.
 2. Token split: fresh input, cached input, output (and reasoning tokens if separate).
-3. Router fields: `router_version`, `config_version`, candidate set, per-candidate
-   predictions (or a compact top-k), chosen action, **propensity**, exploration flag.
+3. Router fields: `router_version`, `config_version`, candidate set, per-candidate predictions (or a compact top-k), chosen action, **propensity**, exploration flag.
 4. Session keys: `session_id`, `turn_index`, `step_index`, `decision_point` flag.
-5. Error taxonomy: normalized `error_class` across providers (rate limit, 5xx, timeout,
-   stream cut, context overflow, content filter).
-6. Harness outcome events: tests run/passed, edits proposed/accepted, turn completed,
-   retries, session end reason.
+5. Error taxonomy: normalized `error_class` across providers (rate limit, 5xx, timeout, stream cut, context overflow, content filter).
+6. Harness outcome events: tests run/passed, edits proposed/accepted, turn completed, retries, session end reason.
 7. Experiment assignment: experiment id and arm on every request.
 
 ---
 
 ## 10. Likely follow-ups and short answers
 
-- **"A new model joins the catalog. What data do you need?"** Benchmark matrix
-  rollouts for it (all families, several seeds, at production concurrency), speed
-  curves from a load test, then shadow decisions and a capped exploration share until
-  production labels accumulate.
-- **"Labels are delayed by a day. Does that hurt?"** Not for training if the delay
-  window is respected. For monitoring, use fast proxies (override rate, retries) and
-  confirm with slower labels.
-- **"A customer forbids training on their data."** Exclude their prompt content, keep
-  only aggregate metadata if the contract allows it, and check the router still
-  performs on their traffic through evaluation on synthetic or similar public tasks.
-- **"How do you know your failure classifier is right?"** Hand-label a stratified
-  weekly sample, track precision/recall of the INFRA and TASK classes, and measure how
-  much the router's training labels change when the classifier changes.
-- **"Why not train only on benchmark data?"** Distribution shift: production tasks,
-  harnesses, context lengths and load differ. Benchmarks anchor the model; production
-  data adapts it.
+- **"A new model joins the catalog. What data do you need?"** Benchmark matrix rollouts for it (all families, several seeds, at production concurrency), speed curves from a load test, then shadow decisions and a capped exploration share until production labels accumulate.
+- **"Labels are delayed by a day. Does that hurt?"** Not for training if the delay window is respected. For monitoring, use fast proxies (override rate, retries) and confirm with slower labels.
+- **"A customer forbids training on their data."** Exclude their prompt content, keep only aggregate metadata if the contract allows it, and check the router still performs on their traffic through evaluation on synthetic or similar public tasks.
+- **"How do you know your failure classifier is right?"** Hand-label a stratified weekly sample, track precision/recall of the INFRA and TASK classes, and measure how much the router's training labels change when the classifier changes.
+- **"Why not train only on benchmark data?"** Distribution shift: production tasks, harnesses, context lengths and load differ. Benchmarks anchor the model; production data adapts it.
 
 ---
 
 ## 11. Cheat sheet of things to say
 
-- "Labels come in tiers; I only train on proxies I have validated against verified
-  outcomes."
-- "Infra failures are reliability metrics, not quality labels. An overloaded model is
-  not a bad model."
+- "Labels come in tiers; I only train on proxies I have validated against verified outcomes."
+- "Infra failures are reliability metrics, not quality labels. An overloaded model is not a bad model."
 - "Concurrency at request time is a first-class field; without it speed labels lie."
 - "I label at the turn level because that is where the router decides."
-- "Production data is biased by the router's own choices; exploration, propensities
-  and the benchmark matrix correct for it."
-- "Price changes are config, serving changes update the speed model, input drift
-  triggers recalibration first and retraining if ranking degrades."
+- "Production data is biased by the router's own choices; exploration, propensities and the benchmark matrix correct for it."
+- "Price changes are config, serving changes update the speed model, input drift triggers recalibration first and retraining if ranking degrades."
