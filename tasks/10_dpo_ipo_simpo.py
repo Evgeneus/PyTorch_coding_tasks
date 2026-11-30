@@ -48,6 +48,7 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 # %%
+# ---- Solution ----
 def sequence_logps(logits, input_ids, response_mask, average=False):
     """
     logits (B, T, V) for input_ids (B, T); response_mask (B, T) = 1 on response tokens.
@@ -134,7 +135,7 @@ assert torch.allclose(s, (ref_lp * mask[:, 1:]).sum(-1), atol=1e-5)
 
 
 # %%
-# ---- End-to-end demo on a toy preference dataset ----
+# ---- End-to-end demo on a toy preference dataset (given scaffolding) ----
 # Prompt: 2 random tokens. Chosen response: 4 EVEN tokens. Rejected: 4 ODD tokens.
 V, P, R = 16, 2, 4
 

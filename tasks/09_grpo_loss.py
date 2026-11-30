@@ -96,18 +96,12 @@ def grpo_loss(logp, old_logp, advantages, mask, ref_logp=None, beta=0.0,
         per_token = per_token + beta * kl_k3(logp, ref_logp)
 
     if aggregation == "seq_mean":
-        loss = masked_mean(per_token, mask, dim=-1).mean()
-    elif aggregation == "token_mean":
-        loss = masked_mean(per_token, mask)
-    elif aggregation == "constant":
-        loss = (per_token * mask).sum() / (mask.size(0) * (max_len or mask.size(1)))
-    else:
-        raise ValueError(aggregation)
-
-    with torch.no_grad():
-        is_clipped = ((ratio < 1 - clip_eps_lo) & (adv < 0)) | ((ratio > 1 + clip_eps_hi) & (adv > 0))
-        stats = {"clip_frac": masked_mean(is_clipped.float(), mask).item()}
-    return loss, stats
+        return masked_mean(per_token, mask, dim=-1).mean()
+    if aggregation == "token_mean":
+        return masked_mean(per_token, mask)
+    if aggregation == "constant":
+        return (per_token * mask).sum() / (mask.size(0) * (max_len or mask.size(1)))
+    raise ValueError(aggregation)
 
 
 VARIANTS = {
@@ -146,14 +140,14 @@ mask = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 0, 0, 0], [1, 1, 1, 0, 0], [1, 0, 0
 adv = torch.tensor([1.0, -1.0, 0.5, 2.0], device=device)
 old = torch.randn(N, T, device=device)
 logp = old.clone().requires_grad_()
-loss, _ = grpo_loss(logp, old, adv, mask, aggregation="token_mean")
+loss = grpo_loss(logp, old, adv, mask, aggregation="token_mean")
 loss.backward()
 assert torch.allclose(logp.grad, -adv[:, None] * mask / mask.sum(), atol=1e-6)
 
 # Clipping: no gradient once the ratio has moved past the trust region in the advantage's direction
 def grad_at(ratio_value, adv_value, clip_eps_lo=0.2, clip_eps_hi=0.28):
     lp = torch.tensor([[torch.log(torch.tensor(ratio_value)).item()]], device=device, requires_grad=True)
-    l, _ = grpo_loss(lp, torch.zeros(1, 1, device=device), torch.tensor([adv_value], device=device),
+    l = grpo_loss(lp, torch.zeros(1, 1, device=device), torch.tensor([adv_value], device=device),
                      torch.ones(1, 1, device=device), clip_eps_lo=clip_eps_lo, clip_eps_hi=clip_eps_hi)
     l.backward()
     return lp.grad.item()
@@ -171,7 +165,7 @@ mask_lb[1, :10] = 1
 adv_lb = torch.tensor([-1.0, -1.0], device=device)
 for agg in ("seq_mean", "token_mean", "constant"):
     lp = torch.zeros(2, 10, device=device, requires_grad=True)
-    loss, _ = grpo_loss(lp, lp.detach(), adv_lb, mask_lb, aggregation=agg)
+    loss = grpo_loss(lp, lp.detach(), adv_lb, mask_lb, aggregation=agg)
     loss.backward()
     per_token_push = lp.grad[0, 0].item(), lp.grad[1, 0].item()
     print(f"{agg:10s} per-token gradient: short={per_token_push[0]:.3f} long={per_token_push[1]:.3f}")
@@ -204,38 +198,24 @@ assert overlong_penalty(lens, 1024, 256).tolist() == [0.0, -0.125, -0.515625, -0
 
 
 # %%
-# ---- End-to-end demo: GRPO on a toy sequence task ----
+# ---- End-to-end demo: GRPO on a toy sequence task (given scaffolding) ----
 # Prompt: one token p in [1, V). Desired completion: p, p+1, p+2, ... (mod V), length L.
 # Reward: fraction of completion tokens that are correct.
+# Policy: a logit table per (prompt, position), so a rollout is one Categorical sample.
 V, L, G, B = 10, 6, 8, 16
 
 
-class GRUPolicy(nn.Module):
-    def __init__(self, vocab=V, dim=64):
+class TablePolicy(nn.Module):
+    def __init__(self):
         super().__init__()
-        self.emb = nn.Embedding(vocab, dim)
-        self.rnn = nn.GRU(dim, dim, batch_first=True)
-        self.head = nn.Linear(dim, vocab)
+        self.logits = nn.Parameter(torch.zeros(V, L, V))
 
-    def forward(self, ids, h=None):
-        out, h = self.rnn(self.emb(ids), h)
-        return self.head(out), h
+    def forward(self, prompts):
+        return self.logits[prompts]                              # (N, L, V)
 
 
-@torch.no_grad()
-def rollout(policy, prompts):
-    ids, h, toks = prompts[:, None], None, []
-    for _ in range(L):
-        logits, h = policy(ids, h)
-        ids = torch.multinomial(logits[:, -1].softmax(-1), 1)
-        toks.append(ids)
-    return torch.cat(toks, 1)                                    # (N, L)
-
-
-def sequence_logprobs(policy, prompts, completions):
-    inp = torch.cat([prompts[:, None], completions[:, :-1]], 1)
-    logits, _ = policy(inp)
-    return torch.log_softmax(logits.float(), -1).gather(-1, completions[..., None]).squeeze(-1)
+def token_logprobs(policy, prompts, completions):
+    return policy(prompts).log_softmax(-1).gather(-1, completions[..., None]).squeeze(-1)
 
 
 def reward(prompts, completions):
@@ -243,33 +223,34 @@ def reward(prompts, completions):
     return (completions == target).float().mean(-1)
 
 
-def train_grpo(variant, steps=150, ppo_epochs=2, lr=3e-3, seed=0):
+def train_grpo(variant, steps=150, ppo_epochs=2, lr=0.05, seed=0):
     cfg = VARIANTS[variant]
     torch.manual_seed(seed)
-    policy = GRUPolicy().to(device)
-    ref = copy.deepcopy(policy).eval().requires_grad_(False)
+    policy = TablePolicy().to(device)
+    ref = copy.deepcopy(policy).requires_grad_(False)
     opt = torch.optim.Adam(policy.parameters(), lr=lr)
     curve = []
-    for step in range(steps):
+    for _ in range(steps):
         prompts = torch.randint(1, V, (B,), device=device).repeat_interleave(G)     # (B*G,)
-        comps = rollout(policy, prompts)
+        with torch.no_grad():
+            comps = torch.distributions.Categorical(logits=policy(prompts)).sample()  # (B*G, L)
         rew = reward(prompts, comps).view(B, G)
         curve.append(rew.mean().item())
         keep = dynamic_sampling_filter(rew) if variant == "dapo" else torch.ones(B, dtype=torch.bool, device=device)
-        if keep.sum() == 0:
+        if not keep.any():
             continue
         adv = group_advantages(rew, cfg["normalize_std"])[keep].flatten()
         sel = keep.repeat_interleave(G)
         prompts, comps = prompts[sel], comps[sel]
         mask = torch.ones_like(comps)
         with torch.no_grad():
-            old_logp = sequence_logprobs(policy, prompts, comps)
-            ref_logp = sequence_logprobs(ref, prompts, comps)
+            old_logp = token_logprobs(policy, prompts, comps)
+            ref_logp = token_logprobs(ref, prompts, comps)
         for _ in range(ppo_epochs):
-            logp = sequence_logprobs(policy, prompts, comps)
-            loss, stats = grpo_loss(logp, old_logp, adv, mask, ref_logp=ref_logp, beta=cfg["beta"],
-                                    clip_eps_lo=cfg["clip_eps_lo"], clip_eps_hi=cfg["clip_eps_hi"],
-                                    aggregation=cfg["aggregation"], max_len=L)
+            logp = token_logprobs(policy, prompts, comps)
+            loss = grpo_loss(logp, old_logp, adv, mask, ref_logp=ref_logp, beta=cfg["beta"],
+                             clip_eps_lo=cfg["clip_eps_lo"], clip_eps_hi=cfg["clip_eps_hi"],
+                             aggregation=cfg["aggregation"], max_len=L)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()

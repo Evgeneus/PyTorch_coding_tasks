@@ -47,21 +47,7 @@ CFG = {
 
 
 # %%
-# ---- Solution ----
-def get_lr(step, cfg):
-    peak, min_lr, warmup, total = cfg["peak_lr"], cfg["min_lr"], cfg["warmup_steps"], cfg["total_steps"]
-    if step < warmup:
-        return peak * (step + 1) / warmup
-    if cfg["schedule"] == "cosine":
-        progress = (step - warmup) / max(1, total - warmup)
-        return min_lr + (peak - min_lr) * 0.5 * (1 + math.cos(math.pi * progress))
-    decay_start = int(total * (1 - cfg["decay_frac"]))                        # WSD
-    if step < decay_start:
-        return peak
-    progress = (step - decay_start) / max(1, total - decay_start)
-    return peak - (peak - min_lr) * progress
-
-
+# ---- Given: toy model and data ----
 class TinyGPT(nn.Module):
     def __init__(self, cfg):
         super().__init__()
@@ -92,6 +78,22 @@ def get_batch(cfg, step, micro):
     inputs, targets = ids[:, :-1], ids[:, 1:].clone()
     targets[:, : cfg["half_len"] - 1] = -100                                    # random half is unlearnable
     return inputs, targets
+
+
+# %%
+# ---- Solution ----
+def get_lr(step, cfg):
+    peak, min_lr, warmup, total = cfg["peak_lr"], cfg["min_lr"], cfg["warmup_steps"], cfg["total_steps"]
+    if step < warmup:
+        return peak * (step + 1) / warmup
+    if cfg["schedule"] == "cosine":
+        progress = (step - warmup) / max(1, total - warmup)
+        return min_lr + (peak - min_lr) * 0.5 * (1 + math.cos(math.pi * progress))
+    decay_start = int(total * (1 - cfg["decay_frac"]))                        # WSD
+    if step < decay_start:
+        return peak
+    progress = (step - decay_start) / max(1, total - decay_start)
+    return peak - (peak - min_lr) * progress
 
 
 def calc_loss_batch(inputs, targets, model):

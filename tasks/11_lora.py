@@ -31,6 +31,7 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 # %%
+# ---- Solution ----
 class LoRALinear(nn.Module):
     def __init__(self, base: nn.Linear, r=8, alpha=16, dropout=0.0):
         super().__init__()
@@ -84,6 +85,7 @@ def lora_state_dict(model):
 
 
 # %%
+# ---- Given: toy block to adapt ----
 class TinyAttentionBlock(nn.Module):
     def __init__(self, dim=64, n_heads=4):
         super().__init__()
@@ -104,6 +106,7 @@ class TinyAttentionBlock(nn.Module):
 
 
 # %%
+# ---- Checks ----
 # 1) Single layer: no-op at init, frozen base, parameter count
 base = nn.Linear(32, 48).to(device)
 lora = LoRALinear(base, r=4, alpha=8).to(device)

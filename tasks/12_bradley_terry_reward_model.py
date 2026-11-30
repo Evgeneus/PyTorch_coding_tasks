@@ -35,6 +35,7 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 # %%
+# ---- Solution ----
 def bt_loss(r_chosen, r_rejected, margin=None, center_coef=0.0):
     diff = r_chosen - r_rejected
     if margin is not None:
@@ -80,7 +81,7 @@ assert corr > 0.97
 
 # %%
 # ---- Part B: neural reward model on variable-length sequences ----
-# Hidden "true" reward: (#good tokens - #bad tokens) / length.  Token 3 = good, token 4 = bad.
+# Given: toy preference data. Hidden "true" reward: (#good tokens - #bad tokens) / length.  Token 3 = good, token 4 = bad.
 V, PAD, GOOD, BAD, MAX_LEN = 16, 0, 3, 4, 12
 
 
@@ -108,6 +109,7 @@ def make_pairs(n, g=None):
     return chosen, m_c, rejected, m_r
 
 
+# Solution: backbone + last-token pooling + scalar head
 class RewardModel(nn.Module):
     def __init__(self, vocab=V, dim=64, n_layers=2):
         super().__init__()

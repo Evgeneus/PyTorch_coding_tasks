@@ -13,6 +13,12 @@ the forward pass after the last generated token. Here the cache is passed in
 and returned (like HF past_key_values) instead of stored on the module, so the
 past length is read from the cache rather than a mutable current_pos counter.
 
+If you are handed a working GPT, adding the cache is four changes:
+  1. attention: cat past (k, v) before attending and return the new (k, v)
+  2. attention: causal mask rows [-num_tokens:] of the (S, S) mask
+  3. model: positions start at past_len; thread the per-layer cache through
+  4. generate: prefill once, then feed only the newest token
+
 Details interviewers probe:
 - Positions: new tokens use positions past_len .. past_len + T - 1 (for RoPE:
   apply_rope(..., offset=past_len), see task 6).

@@ -37,6 +37,7 @@ ANSWER, ABSTAIN = 0, 1
 
 
 # %%
+# ---- Given: policy network and question sampler ----
 class AbstentionPolicy(nn.Module):
     def __init__(self, hidden=32):
         super().__init__()
@@ -51,6 +52,7 @@ def sample_questions(n):
     return torch.rand(n, device=device)  # hidden p_correct per question
 
 
+# ---- Solution ----
 def reward_fn(action, correct, wrong_penalty):
     r_answer = torch.where(correct, 1.0, -wrong_penalty)
     return torch.where(action == ANSWER, r_answer, torch.zeros_like(r_answer))

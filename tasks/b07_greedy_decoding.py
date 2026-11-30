@@ -31,6 +31,7 @@ V = OFFSET + N_DIGITS
 
 
 # %%
+# ---- Given: tiny model trained on a counting pattern ----
 class TinyCausalLM(nn.Module):
     """Embedding + causal self-attention + MLP head; enough for this pattern."""
 
@@ -72,6 +73,7 @@ print(f"final train loss {loss.item():.4f}")
 
 
 # %%
+# ---- Solution ----
 @torch.no_grad()
 def greedy_decode(model, prompt_ids, max_new_tokens, eos_id, pad_id, context_size=None):
     """prompt_ids: (B, T0), all prompts the same length (no padding needed)."""

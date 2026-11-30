@@ -56,17 +56,12 @@ def per_token_logprobs_lowmem(logits, labels):
     return z_y - torch.logsumexp(logits, dim=-1)
 
 
-def cross_entropy(logits, targets, ignore_index=IGNORE, reduction="mean"):
-    """logits (N, V), targets (N,). Mirrors F.cross_entropy for 2-D inputs."""
+def cross_entropy(logits, targets, ignore_index=IGNORE):
+    """logits (N, V), targets (N,). Same as F.cross_entropy(..., ignore_index) with mean reduction."""
     valid = targets != ignore_index
     safe_targets = targets.masked_fill(~valid, 0)  # gather needs a valid index
     nll = -log_softmax(logits.float(), dim=-1).gather(-1, safe_targets[:, None]).squeeze(-1)
-    nll = nll * valid
-    if reduction == "none":
-        return nll
-    if reduction == "sum":
-        return nll.sum()
-    return nll.sum() / valid.sum().clamp(min=1)
+    return (nll * valid).sum() / valid.sum().clamp(min=1)
 
 
 def sft_loss(logits, input_ids, loss_mask, normalize="token"):
@@ -104,13 +99,12 @@ assert torch.allclose(lp, ref, atol=1e-5)
 assert torch.allclose(per_token_logprobs_lowmem(logits, labels), ref, atol=1e-5)
 assert (lp <= 0).all()
 
-# (c) cross-entropy vs F.cross_entropy, incl. ignore_index and reductions
+# (c) cross-entropy vs F.cross_entropy, incl. ignore_index
 flat_logits, flat_targets = logits.reshape(-1, V), labels.reshape(-1).clone()
 flat_targets[::3] = IGNORE
-for red in ("mean", "sum", "none"):
-    ours = cross_entropy(flat_logits, flat_targets, reduction=red)
-    theirs = F.cross_entropy(flat_logits, flat_targets, ignore_index=IGNORE, reduction=red)
-    assert torch.allclose(ours, theirs, atol=1e-5), red
+ours = cross_entropy(flat_logits, flat_targets)
+theirs = F.cross_entropy(flat_logits, flat_targets, ignore_index=IGNORE)
+assert torch.allclose(ours, theirs, atol=1e-5)
 
 # Gradient of CE wrt logits = (softmax - onehot) / N
 z = torch.randn(5, V, device=device, requires_grad=True)

@@ -41,6 +41,7 @@ IGNORE = -100
 
 
 # %%
+# ---- Given: toy chat tokenizer ----
 class ChatTokenizer:
     SPECIAL = ["<pad>", "<bos>", "<eot>", "<|system|>", "<|user|>", "<|assistant|>"]
 
@@ -64,6 +65,7 @@ class ChatTokenizer:
         return " ".join(inv[i] for i in ids)
 
 
+# ---- Solution ----
 def tokenize_conversation(tok, messages):
     """
     Layout:  <bos> [<|role|> content <eot>]*
@@ -111,6 +113,7 @@ def causal_lm_loss(logits, labels):
 
 
 # %%
+# ---- Checks ----
 conversations = [
     [
         {"role": "system", "content": "You are a helpful assistant ."},
