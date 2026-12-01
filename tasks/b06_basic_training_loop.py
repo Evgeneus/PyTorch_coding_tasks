@@ -49,11 +49,19 @@ val_dl = DataLoader(val_ds, batch_size=256, shuffle=False)
 
 
 # %%
-model = nn.Sequential(
-    nn.Linear(2, 128), nn.ReLU(), nn.Dropout(0.1),
-    nn.Linear(128, 128), nn.ReLU(), nn.Dropout(0.1),
-    nn.Linear(128, 3),
-).to(device)
+class MLPClassifier(nn.Module):
+    def __init__(self, in_dim: int = 2, hidden_dim: int = 128, n_classes: int = 3):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden_dim), nn.ReLU(), nn.Dropout(0.1),
+            nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Dropout(0.1),
+            nn.Linear(hidden_dim, n_classes),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+model = MLPClassifier().to(device)
 loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
 
