@@ -39,6 +39,7 @@ class CausalSelfAttention(nn.Module):
         k = self.w_k(x)
         v = self.w_v(x)
 
+        # Optional: apply RoPE positional rotations to Q and K (not V) here.
         scores = q @ k.transpose(-2, -1)  # (B, T, T)
         scores = scores / q.size(-1)**0.5
 

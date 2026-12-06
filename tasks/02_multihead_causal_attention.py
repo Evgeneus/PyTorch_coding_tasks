@@ -44,6 +44,8 @@ class MultiHeadAttention(nn.Module):
         self.d_out = d_out
         self.num_heads = num_heads
         self.head_dim = d_out // num_heads
+        # Production alternative: pack the three projections into one matmul.
+        # self.W_qkv = nn.Linear(d_in, 3 * d_out, bias=bias)
         self.W_query = nn.Linear(d_in, d_out, bias=bias)
         self.W_key = nn.Linear(d_in, d_out, bias=bias)
         self.W_value = nn.Linear(d_in, d_out, bias=bias)
@@ -60,10 +62,13 @@ class MultiHeadAttention(nn.Module):
         if T > max_tokens:
             raise ValueError(f"Sequence length {T} exceeds context length {max_tokens}")
 
+        # With the packed projection, split Q/K/V before reshaping into heads:
+        # queries, keys, values = self.W_qkv(x).chunk(3, dim=-1)
         queries = self.W_query(x).reshape(B, T, H, D).transpose(1, 2)
         keys = self.W_key(x).reshape(B, T, H, D).transpose(1, 2)
         values = self.W_value(x).reshape(B, T, H, D).transpose(1, 2)
 
+        # Optional: apply RoPE positional rotations to Q and K (not V) here.
         attn_scores = queries @ keys.transpose(-2, -1)  # (B, H, T, T)
         attn_scores = attn_scores.masked_fill(self.mask[:T, :T], float("-inf"))
 
