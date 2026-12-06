@@ -7,7 +7,7 @@
 | # | Task | Area | Priority | Difficulty | Why |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Per-token log-probs, cross-entropy from scratch, masked SFT loss | Post-training | 3 | Medium | Reported Aleph Alpha question (CE without built-ins); base of SFT, DPO, GRPO; check: `F.cross_entropy` |
-| 2 | Multi-head causal self-attention (padding mask) | Architecture | 3 | Hard | Reported Aleph Alpha question; check: `F.scaled_dot_product_attention` |
+| 2 | Multi-head causal self-attention | Architecture | 3 | Hard | Reported Aleph Alpha question; check: `F.scaled_dot_product_attention` |
 | 3 | Multi-turn SFT collation with assistant-only loss mask | Data | 3 | Medium | Everyday post-training work; Kolibri SFT includes abstention data |
 | 4 | Toy RL loop: teach a policy when to abstain | RL / Hallucination | 3 | Medium | Shows why accuracy-only rewards make models guess; fits in 30 min |
 | 5 | Sampling loop (temperature, top-k, top-p, batched EOS) | Inference | 3 | Medium | Common follow-up task and needed for rollouts |

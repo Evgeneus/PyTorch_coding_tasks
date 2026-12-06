@@ -1,22 +1,24 @@
 """
-Task 2 - Multi-head causal self-attention with padding mask
+Task 2 - Multi-head causal self-attention
 
-Implement an nn.Module: x (B, T, d_in), attention_mask (B, T) with 1 = real
-token -> (B, T, d_out). Structure follows rasbt/LLMs-from-scratch (ch03
-MultiHeadAttention) plus a key-padding mask.
+Map x (B, T, d_in) to (B, T, d_out). Each token can attend to itself
+and earlier tokens. Assumes no padding and T <= context_length.
+Based on rasbt/LLMs-from-scratch (ch03 MultiHeadAttention).
 
-Interview notes:
-- Shapes: q, k, v (B, T, d_out) -> view (B, T, H, D) -> transpose (B, H, T, D);
-  scores (B, H, T, T); merge back with transpose(1, 2).reshape(B, T, d_out).
-- Causal mask as a registered buffer: triu(ones(ctx, ctx), diagonal=1), True =
-  future = blocked. A buffer moves with .to(device); slice [:T, :T] per batch.
-- Padding: also block pad KEYS -> blocked = causal | ~attention_mask[:, None, None, :]
-  with shape (B, 1, T, T), broadcast over heads.
-- Use finfo.min instead of -inf when padding is involved: with left padding a
-  pad query row has no valid key, softmax over all -inf = NaN. Zero those
-  output rows; they are padding anyway (and must be masked in the loss).
-- Scale by 1/sqrt(head_dim), not by d_out. Dropout goes on the attention weights.
-- Cost: O(B H T^2 D) compute, O(B H T^2) memory for scores.
+Interview walkthrough (H = number of heads, D = d_out // H):
+1. Project Q/K/V and split features into heads: (B, T, d_out) -> (B, H, T, D).
+2. Compute Q @ K^T: (B, H, T, T). Slice the registered causal mask to [:T, :T]
+   and fill future scores with -inf so their softmax weights are zero.
+3. Divide by sqrt(D), take softmax over keys (dim=-1), then apply dropout.
+4. Compute weights @ V, merge the heads per token, and use out_proj to mix them.
+
+Attention core: O(B H T^2 D) compute and O(B H T^2) score memory.
+Sanity check: compare with PyTorch's causal SDPA using the same weights.
+
+In production, prefer F.scaled_dot_product_attention(..., is_causal=True).
+It handles causal masking and can select a fused kernel (e.g. FlashAttention)
+that is faster and uses less memory by not storing the full (B, H, T, T)
+score tensor. Pass dropout_p=0.0 at inference; SDPA does not check eval mode.
 """
 
 # %%
@@ -25,103 +27,73 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 torch.manual_seed(0)
-device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 # %%
 # ---- Solution ----
 class MultiHeadAttention(nn.Module):
-    def __init__(self, d_in, d_out, context_length, num_heads, dropout=0.0, qkv_bias=False):
+    def __init__(self, d_in, d_out, context_length, num_heads, dropout=0.0, bias=False):
         super().__init__()
-        assert d_out % num_heads == 0, "d_out must be divisible by num_heads"
+        if num_heads <= 0:
+            raise ValueError(f"num_heads must be positive, got {num_heads}")
+        if d_out <= 0 or d_out % num_heads != 0:
+            raise ValueError(
+                f"d_out ({d_out}) must be positive and divisible by num_heads ({num_heads})"
+            )
+
         self.d_out = d_out
         self.num_heads = num_heads
         self.head_dim = d_out // num_heads
-        self.W_query = nn.Linear(d_in, d_out, bias=qkv_bias)
-        self.W_key = nn.Linear(d_in, d_out, bias=qkv_bias)
-        self.W_value = nn.Linear(d_in, d_out, bias=qkv_bias)
+        self.W_query = nn.Linear(d_in, d_out, bias=bias)
+        self.W_key = nn.Linear(d_in, d_out, bias=bias)
+        self.W_value = nn.Linear(d_in, d_out, bias=bias)
         self.out_proj = nn.Linear(d_out, d_out)
         self.dropout = nn.Dropout(dropout)
         self.register_buffer(
             "mask", torch.triu(torch.ones(context_length, context_length, dtype=torch.bool), diagonal=1)
         )
 
-    def forward(self, x, attention_mask=None):
-        b, num_tokens, _ = x.shape
-        split = lambda t: t.view(b, num_tokens, self.num_heads, self.head_dim).transpose(1, 2)
-        queries, keys, values = split(self.W_query(x)), split(self.W_key(x)), split(self.W_value(x))
+    def forward(self, x):
+        B, T, _ = x.shape
+        H, D = self.num_heads, self.head_dim
+        max_tokens = self.mask.size(0)
+        if T > max_tokens:
+            raise ValueError(f"Sequence length {T} exceeds context length {max_tokens}")
 
-        attn_scores = queries @ keys.transpose(2, 3)                       # (b, H, T, T)
-        blocked = self.mask[:num_tokens, :num_tokens]                      # (T, T)
-        if attention_mask is not None:
-            blocked = blocked | ~attention_mask.bool()[:, None, None, :]   # (b, 1, T, T)
-        attn_scores = attn_scores.masked_fill(blocked, torch.finfo(attn_scores.dtype).min)
+        queries = self.W_query(x).reshape(B, T, H, D).transpose(1, 2)
+        keys = self.W_key(x).reshape(B, T, H, D).transpose(1, 2)
+        values = self.W_value(x).reshape(B, T, H, D).transpose(1, 2)
 
-        attn_weights = torch.softmax(attn_scores / self.head_dim**0.5, dim=-1)
+        attn_scores = queries @ keys.transpose(-2, -1)  # (B, H, T, T)
+        attn_scores = attn_scores.masked_fill(self.mask[:T, :T], float("-inf"))
+
+        attn_weights = torch.softmax(attn_scores / D**0.5, dim=-1)
         attn_weights = self.dropout(attn_weights)
 
-        context = (attn_weights @ values).transpose(1, 2).reshape(b, num_tokens, self.d_out)
+        context = attn_weights @ values  # (B, H, T, D): mix values within each head
+        context = context.transpose(1, 2)  # (B, T, H, D): group heads by token
+        context = context.reshape(B, T, self.d_out)  # (B, T, H * D): merge heads
         out = self.out_proj(context)
-        if attention_mask is not None:
-            out = out * attention_mask[..., None].to(out.dtype)            # zero pad positions
         return out
 
 
 # %%
-# ---- Checks ----
-def sdpa_reference(mha, x, attention_mask=None):
-    """Same weights, PyTorch's fused kernel."""
-    b, T, _ = x.shape
-    split = lambda t: t.view(b, T, mha.num_heads, mha.head_dim).transpose(1, 2)
-    q, k, v = split(mha.W_query(x)), split(mha.W_key(x)), split(mha.W_value(x))
-    if attention_mask is None:
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-    else:
-        allowed = ~mha.mask[:T, :T] & attention_mask.bool()[:, None, None, :]
-        additive = torch.zeros(allowed.shape, device=x.device).masked_fill(~allowed, torch.finfo(x.dtype).min)
-        y = F.scaled_dot_product_attention(q, k, v, attn_mask=additive)
-    out = mha.out_proj(y.transpose(1, 2).reshape(b, T, mha.d_out))
-    return out if attention_mask is None else out * attention_mask[..., None]
+# ---- Live-coding check: compare with PyTorch's causal attention ----
+B, T, C = 2, 4, 8
+H, d_out = 2, 6
+D = d_out // H
+attn = MultiHeadAttention(C, d_out, context_length=8, num_heads=H)
+attn.eval()
+x = torch.randn(B, T, C)
+out = attn(x)
 
+# Use the same weights and keep heads separate for SDPA.
+q = attn.W_query(x).reshape(B, T, H, D).transpose(1, 2)
+k = attn.W_key(x).reshape(B, T, H, D).transpose(1, 2)
+v = attn.W_value(x).reshape(B, T, H, D).transpose(1, 2)
+ref = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+ref = ref.transpose(1, 2).reshape(B, T, d_out)
+ref = attn.out_proj(ref)
 
-B, T, C, H = 3, 8, 32, 4
-attn = MultiHeadAttention(C, C, context_length=16, num_heads=H).to(device).eval()
-x = torch.randn(B, T, C, device=device)
-
-# 1) No padding vs SDPA is_causal
-assert torch.allclose(attn(x), sdpa_reference(attn, x), atol=1e-4)
-
-# 2) Mixed right and left padding vs SDPA with the same additive mask
-attention_mask = torch.tensor(
-    [[1, 1, 1, 1, 1, 1, 1, 1],
-     [1, 1, 1, 1, 1, 0, 0, 0],    # right padded
-     [0, 0, 0, 1, 1, 1, 1, 1]],   # left padded
-    device=device,
-)
-y = attn(x, attention_mask)
-assert not y.isnan().any()
-assert torch.allclose(y, sdpa_reference(attn, x, attention_mask), atol=1e-4)
-assert torch.all(y[attention_mask == 0] == 0)
-
-# 3) -inf masking would produce NaN on the fully masked left-pad rows
-scores = torch.zeros(1, 1, 3, 3).masked_fill(torch.ones(1, 1, 3, 3, dtype=torch.bool), float("-inf"))
-assert scores.softmax(-1).isnan().all()
-
-# 4) Padding invariance: left-padded sample == the same tokens without padding
-assert torch.allclose(y[2:3, 3:], attn(x[2:3, 3:]), atol=1e-5)
-
-# 5) Causality: perturbing token 5 leaves outputs 0..4 unchanged
-x2 = x.clone()
-x2[:, 5] += 1.0
-assert torch.allclose(attn(x2)[:, :5], attn(x)[:, :5], atol=1e-6)
-
-# 6) Gradients are finite with fully masked rows, and left pads influence nothing
-x_req = x.clone().requires_grad_()
-attn(x_req, attention_mask).sum().backward()
-assert torch.isfinite(x_req.grad).all()
-assert torch.all(x_req.grad[2, :3] == 0)
-
-# 7) The mask buffer follows the module across devices and is part of state_dict
-assert attn.mask.device.type == torch.device(device).type and "mask" in attn.state_dict()
-
-print("All checks passed")
+torch.testing.assert_close(out, ref)
+print(f"Output shape: {tuple(out.shape)}; matches PyTorch SDPA")

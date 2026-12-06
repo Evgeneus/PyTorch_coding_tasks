@@ -50,7 +50,7 @@ for f in *.py; do ../.venv/bin/python "$f" > /dev/null && echo "PASS $f" || echo
 | # | Task | Area | Write this |
 | --- | --- | --- | --- |
 | [01](tasks/01_logprobs_cross_entropy_sft_loss.py) | Per-token log-probs, cross-entropy from scratch, masked SFT loss | Post-training | `log_softmax`, `per_token_logprobs`, `cross_entropy`, `sft_loss` |
-| [02](tasks/02_multihead_causal_attention.py) | Multi-head causal self-attention with a padding mask | Architecture | `MultiHeadAttention` |
+| [02](tasks/02_multihead_causal_attention.py) | Multi-head causal self-attention | Architecture | `MultiHeadAttention` |
 | [03](tasks/03_sft_collation_assistant_mask.py) | Multi-turn SFT collation with an assistant-only loss mask | Data | `tokenize_conversation`, `collate` |
 | [04](tasks/04_rl_abstention_toy.py) | Toy RL loop: teach a policy when to abstain | RL / hallucination | `reward_fn`, the REINFORCE loop in `train` |
 | [05](tasks/05_sampling_loop.py) | Sampling loop: temperature, top-k, top-p, batched EOS | Inference | `apply_top_k`, `apply_top_p`, `sample_next`, `generate` |
