@@ -256,6 +256,42 @@ The same `dim=0` refers to the same axis position, but each operation treats tha
 
 **Practical tip:** Before applying any operation, write down the input shape. Then determine what happens to the specified dimension and write down the output shape. This habit will help you understand almost any PyTorch tensor operation without memorizing individual cases.
 
+### Softmax: `dim` is the axis that sums to 1
+
+`softmax(dim=d)` does **not** change the shape. It turns values along axis `d` into a probability distribution (they sum to 1). Pick the axis whose values should compete with each other.
+
+```python
+logits = torch.randn(32, 10)  # (batch, classes)
+torch.softmax(logits, dim=1)  # each of 32 rows → 10 probs that sum to 1
+torch.softmax(logits, dim=0)  # each of 10 columns → 32 probs that sum to 1 (wrong for classification)
+```
+
+Common trap: people hear “softmax over the vector” and reach for `dim=0`. For shape `(batch, classes)`, the class vector lives along **dim 1** (size 10), not dim 0 (size 32). Name the axes first; `dim` is whichever one should become “one distribution.”
+
+Also use `keepdim=True` when writing softmax by hand: `sum(dim=d)` removes axis `d`, so `(B, C) / (B,)` won’t line up. You need `(B, C) / (B, 1)`.
+
+### Numerically stable softmax
+
+Naive `exp(x) / exp(x).sum(...)` overflows when logits are large. Subtract the max first:
+
+```python
+def softmax(x, dim=-1):
+    x = x - x.max(dim=dim, keepdim=True).values
+    e = torch.exp(x)
+    return e / e.sum(dim=dim, keepdim=True)
+```
+
+**Why this is valid — shift invariance.** Softmax only cares about *differences* between scores, not absolute level. For any constant `c` added to a whole distribution:
+
+```text
+softmax(x - c)_i = exp(x_i - c) / Σ_j exp(x_j - c)
+                 = (exp(x_i) / exp(c)) / (Σ_j exp(x_j) / exp(c))
+                 = exp(x_i) / Σ_j exp(x_j)
+                 = softmax(x)_i
+```
+
+So `softmax(x) = softmax(x - c)`. Choosing `c = max(x)` along `dim` makes the largest entry `0`, so every `exp` is in `[0, 1]` — no overflow. (`torch.softmax` already does this.)
+
 ## 6. `unsqueeze()`: adding a dimension
 
 `unsqueeze(dim)` inserts a new dimension of size 1.
