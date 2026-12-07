@@ -1,16 +1,16 @@
 """
 Task 2.1 - Single-head causal self-attention
 
-Map x (B, T, d_in) to (B, T, d_out). Each token can attend to itself
+Map x (B, T, d_model) to (B, T, d_model). Each token can attend to itself
 and earlier tokens. Assumes no padding.
 
 Unlike multi-head attention, Q/K/V already have the shape we need:
-(B, T, d_out). There are no heads to split or merge.
+(B, T, d_model). There are no heads to split or merge.
 
 In production, prefer F.scaled_dot_product_attention(..., is_causal=True).
 It handles causal masking and can select a fused kernel (e.g. FlashAttention)
 that is faster and uses less memory by not storing the full T x T scores.
-Use a singleton head axis (B, 1, T, d_out) for fused backends that require 4D
+Use a singleton head axis (B, 1, T, d_model) for fused backends that require 4D
 inputs. Pass dropout_p=0.0 at inference; SDPA does not check eval mode.
 """
 
@@ -23,14 +23,14 @@ import torch.nn.functional as F
 # %%
 # ---- Solution ----
 class CausalSelfAttention(nn.Module):
-    def __init__(self, d_in, d_out, dropout=0.0, bias=False):
+    def __init__(self, d_model, dropout=0.0, bias=False):
         super().__init__()
-        if d_out <= 0:
-            raise ValueError(f"d_out must be positive, got {d_out}")
+        if d_model <= 0:
+            raise ValueError(f"d_model must be positive, got {d_model}")
 
-        self.w_q = nn.Linear(d_in, d_out, bias=bias)
-        self.w_k = nn.Linear(d_in, d_out, bias=bias)
-        self.w_v = nn.Linear(d_in, d_out, bias=bias)
+        self.w_q = nn.Linear(d_model, d_model, bias=bias)
+        self.w_k = nn.Linear(d_model, d_model, bias=bias)
+        self.w_v = nn.Linear(d_model, d_model, bias=bias)
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
@@ -48,17 +48,16 @@ class CausalSelfAttention(nn.Module):
 
         weights = torch.softmax(scores, dim=-1)  # normalize over keys
         weights = self.dropout(weights)
-        return weights @ v  # (B, T, d_out)
+        return weights @ v  # (B, T, d_model)
 
 
 # %%
 # ---- Live-coding check: compare with PyTorch's causal attention ----
 if __name__ == "__main__":
     torch.manual_seed(0)
-    B, T, C = 2, 4, 8
-    d_out = 3
-    x = torch.randn(B, T, C)
-    attn = CausalSelfAttention(C, d_out)
+    B, T, d_model = 2, 4, 8
+    x = torch.randn(B, T, d_model)
+    attn = CausalSelfAttention(d_model)
     attn.eval()
     out = attn(x)
 
