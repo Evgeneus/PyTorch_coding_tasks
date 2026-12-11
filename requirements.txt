@@ -1,2 +1,5 @@
 torch>=2.5
 numpy
+torchtune==0.6.1
+# TorchTune imports torchao's legacy NF4Tensor API even when only using RoPE.
+torchao==0.10.0

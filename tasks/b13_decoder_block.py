@@ -16,6 +16,8 @@ Interview notes:
 - Params per block ~ 12 C^2 (4 C^2 attention + 8 C^2 MLP).
 - Dropout: on attention weights (inside MHA), after each sub-layer before the
   residual add, and after the embeddings (see B15).
+- TransformerBlockV2 is a standalone alternative with nn.MultiheadAttention,
+  RMSNorm, and SwiGLU. GPTModel below uses the original TransformerBlock.
 - out_head has no bias; GPT-2 ties it to tok_emb (see B14), rasbt keeps them
   separate in the from-scratch model and ties when loading GPT-2 weights.
 - PyTorch default init works at this scale; GPT-2 uses N(0, 0.02) and scales
@@ -88,6 +90,54 @@ class TransformerBlock(nn.Module):
         return x + shortcut
 
 
+# %%
+# ---- Standalone implementation (no GPTModel config needed) ----
+class SwiGLU(nn.Module):
+    def __init__(self, dim, hidden_dim, bias=False):
+        super().__init__()
+        self.gate = nn.Linear(dim, hidden_dim, bias=bias)
+        self.up = nn.Linear(dim, hidden_dim, bias=bias)
+        self.down = nn.Linear(hidden_dim, dim, bias=bias)
+        self.silu = nn.SiLU()
+
+    def forward(self, x):
+        return self.down(self.silu(self.gate(x)) * self.up(x))
+
+
+class TransformerBlockV2(nn.Module):
+    """Causal pre-norm block: (B, T, d_model) -> (B, T, d_model)."""
+
+    def __init__(self, d_model, n_heads, d_ff, max_seq, dropout=0.0, bias=False):
+        super().__init__()
+
+        self.norm1 = nn.RMSNorm(d_model)
+        self.attn = nn.MultiheadAttention(
+            d_model, n_heads, dropout=dropout, bias=bias, batch_first=True
+        )
+        self.norm2 = nn.RMSNorm(d_model)
+        self.ff = SwiGLU(d_model, d_ff, bias=bias)
+        self.dropout = nn.Dropout(dropout)
+
+        mask = torch.ones(max_seq, max_seq, dtype=torch.bool).triu(diagonal=1)
+        self.register_buffer("mask", mask, persistent=False)
+
+    def forward(self, x):
+        T = x.size(1)
+        max_seq = self.mask.size(0)
+        if T > max_seq:
+            raise ValueError(f"Sequence length {T} exceeds max_seq {max_seq}")
+
+        h = self.norm1(x)
+        # MultiheadAttention needs an explicit mask; is_causal is a hint.
+        h, _ = self.attn(
+            h, h, h, attn_mask=self.mask[:T, :T], is_causal=True, need_weights=False
+        )
+        x = x + self.dropout(h)
+        x = x + self.dropout(self.ff(self.norm2(x)))
+        return x
+
+
+# %%
 class GPTModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()

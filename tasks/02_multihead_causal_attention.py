@@ -2,11 +2,13 @@
 Task 2 - Multi-head causal self-attention
 
 Map x (B, T, d_model) to (B, T, d_model). Each token can attend to itself
-and earlier tokens. Assumes no padding and T <= context_length.
+and earlier tokens. Assumes no padding, B > 0, and 0 < T <= context_length.
 Based on rasbt/LLMs-from-scratch (ch03 MultiHeadAttention).
+TorchTune RoPE is always applied and requires an even head dimension.
 
 Interview walkthrough (H = number of heads, D = d_model // H):
-1. Project Q/K/V and split features into heads: (B, T, d_model) -> (B, H, T, D).
+1. Project Q/K/V and reshape to (B, T, H, D). Apply RoPE to Q and K only
+   (adjacent feature pairs), then transpose all three to (B, H, T, D).
 2. Compute Q @ K^T: (B, H, T, T). Slice the registered causal mask to [:T, :T]
    and fill future scores with -inf so their softmax weights are zero.
 3. Divide by sqrt(D), take softmax over keys (dim=-1), then apply dropout.
@@ -25,6 +27,7 @@ score tensor. Pass dropout_p=0.0 at inference; SDPA does not check eval mode.
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchtune.modules import RotaryPositionalEmbeddings
 
 torch.manual_seed(0)
 
@@ -44,6 +47,10 @@ class MultiHeadAttention(nn.Module):
         self.d_model = d_model
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
+        if self.head_dim % 2:
+            raise ValueError(f"RoPE requires an even head dimension, got {self.head_dim}")
+        self.rope = RotaryPositionalEmbeddings(dim=self.head_dim, max_seq_len=context_length)
+
         # Production alternative: pack the three projections into one matmul.
         # self.W_qkv = nn.Linear(d_model, 3 * d_model, bias=bias)
         self.W_query = nn.Linear(d_model, d_model, bias=bias)
@@ -57,8 +64,8 @@ class MultiHeadAttention(nn.Module):
 
     def forward(self, x):
         # Steps:
-        # 1. compute qkv 
-        # 2. att scores (apply rope)
+        # 1. compute qkv
+        # 2. apply RoPE to Q and K, then compute attention scores
         # 3. apply mask
         # 4. att weights (scaled dot prod)
         # 5. dropout
@@ -73,12 +80,17 @@ class MultiHeadAttention(nn.Module):
         # With the packed projection, split Q/K/V before reshaping into heads:
         # three tensors of shape (B, T, d_model) each.
         # queries, keys, values = self.W_qkv(x).chunk(3, dim=-1)
-        # Q, K, V each go from (B, T, d_model) -> (B, T, H, D) -> (B, H, T, D).
-        queries = self.W_query(x).reshape(B, T, H, D).transpose(1, 2)
-        keys = self.W_key(x).reshape(B, T, H, D).transpose(1, 2)
-        values = self.W_value(x).reshape(B, T, H, D).transpose(1, 2)
+        # Q and K: (B, T, d_model) -> (B, T, H, D), TorchTune's input layout.
+        queries = self.W_query(x).reshape(B, T, H, D)
+        keys = self.W_key(x).reshape(B, T, H, D)
+        queries = self.rope(queries)  # (B, T, H, D)
+        keys = self.rope(keys)  # (B, T, H, D)
 
-        # Optional: apply RoPE positional rotations to Q and K (not V) here.
+        # Move heads before tokens for attention; V is not rotated.
+        queries = queries.transpose(1, 2)  # (B, H, T, D)
+        keys = keys.transpose(1, 2)  # (B, H, T, D)
+        values = self.W_value(x).reshape(B, T, H, D).transpose(1, 2)  # (B, H, T, D)
+
         # (B, H, T, D) @ (B, H, D, T) -> (B, H, T, T)
         attn_scores = queries @ keys.transpose(-2, -1)
         # The (T, T) mask broadcasts across batches and heads.
@@ -104,13 +116,13 @@ attn.eval()
 x = torch.randn(B, T, d_model)
 out = attn(x)
 
-# Use the same weights and keep heads separate for SDPA.
-q = attn.W_query(x).reshape(B, T, H, D).transpose(1, 2)
-k = attn.W_key(x).reshape(B, T, H, D).transpose(1, 2)
+# SDPA does not apply RoPE itself; pass in already-rotated Q and K.
+q = attn.rope(attn.W_query(x).reshape(B, T, H, D)).transpose(1, 2)
+k = attn.rope(attn.W_key(x).reshape(B, T, H, D)).transpose(1, 2)
 v = attn.W_value(x).reshape(B, T, H, D).transpose(1, 2)
 ref = F.scaled_dot_product_attention(q, k, v, is_causal=True)
 ref = ref.transpose(1, 2).reshape(B, T, d_model)
 ref = attn.out_proj(ref)
 
 torch.testing.assert_close(out, ref)
-print(f"Output shape: {tuple(out.shape)}; matches PyTorch SDPA")
+print(f"Output shape: {tuple(out.shape)}; RoPE attention matches PyTorch SDPA")
